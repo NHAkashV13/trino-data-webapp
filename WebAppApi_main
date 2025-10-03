@@ -1,0 +1,83 @@
+import os
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+import trino
+from trino.dbapi import connect
+
+# --- Load Environment Variables ---
+load_dotenv()
+
+TRINO_HOST = os.getenv("TRINO_HOST", "localhost")
+TRINO_PORT = int(os.getenv("TRINO_PORT", 8080))
+TRINO_USER = os.getenv("TRINO_USER", "user")
+TRINO_CATALOG = os.getenv("TRINO_CATALOG", "hive")
+TRINO_SCHEMA = os.getenv("TRINO_SCHEMA", "default")
+
+# --- FastAPI App Setup ---
+app = FastAPI(
+    title="Trino Data API",
+    description="An API to query data from a Trino data source."
+)
+
+origins = [
+    "http://localhost",
+    "http://localhost:8003",
+    "http://127.0.0.1:8003",
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# --- Helper Function to Query Trino ---
+def query_trino(sql_query: str):
+    try:
+        conn = connect(
+            host=TRINO_HOST,
+            port=TRINO_PORT,
+            user=TRINO_USER,
+            catalog=TRINO_CATALOG,
+            schema=TRINO_SCHEMA,
+        )
+        cur = conn.cursor()
+        cur.execute(sql_query)
+        columns = [desc[0] for desc in cur.description]
+        rows = cur.fetchall()
+        return columns, rows
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Trino Query Error: {e}")
+    finally:
+        if 'cur' in locals() and cur:
+            cur.close()
+        if 'conn' in locals() and conn:
+            conn.close()
+
+# --- API Endpoints ---
+@app.get("/")
+def read_root():
+    return {"message": "Welcome to the Trino API. Use /api/plans to get data."}
+
+@app.get("/api/plans")
+def get_plans():
+    """
+    Fetch all available plans from the dim_plan table.
+    """
+    sql_query = """
+        SELECT 
+            insurance_plan_id AS id,
+            plan_name AS name,
+            plan_type,
+            state
+        FROM dim_plan
+    """
+    try:
+        columns, rows = query_trino(sql_query)
+        result_data = [dict(zip(columns, row)) for row in rows]
+        return {"data": result_data}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
